@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+.DS_Store
+__pycache__/
+*.pyc
+handover/
+patches/
+discarded/
+*.log
+mounts.json
+*.local.json
+*.pem
+*.key
+.env

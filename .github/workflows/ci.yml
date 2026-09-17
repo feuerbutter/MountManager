@@ -1,0 +1,17 @@
+name: macOS build and checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core checks
+        run: swift run CoreChecks
+      - name: Release app
+        run: ./scripts/build-app.sh
+      - name: Installer syntax
+        run: python3 -m py_compile scripts/install.py scripts/uninstall.py
+      - name: Whitespace
+        run: git diff --check
