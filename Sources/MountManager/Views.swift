@@ -15,7 +15,7 @@ struct MountsView: View {
                 }
                 Spacer()
                 Button { controller.refresh() } label: { Label("Check Now", systemImage: "arrow.clockwise") }
-                Button { editing = MountConfig(name: "", host: "", remotePath: "/", localPath: FileManager.default.homeDirectoryForCurrentUser.path + "/Mounts/", keepalive: (controller.displays.map { $0.config.keepalive }.max() ?? 19) + 1) } label: { Label("Add Mount", systemImage: "plus") }
+                Button { editing = MountConfig(name: "", host: "", remotePath: "/", localPath: "", keepalive: (controller.displays.map { $0.config.keepalive }.max() ?? 19) + 1) } label: { Label("Add Mount", systemImage: "plus") }
                     .buttonStyle(.borderedProminent)
             }.padding(24)
             Divider()
@@ -122,29 +122,142 @@ struct MountEditor: View {
     @State var config: MountConfig
     @ObservedObject var controller: Controller
     @State private var problem: String?
-    var existing: Bool { controller.displays.contains { $0.id == config.id } }
-    var mounted: Bool { controller.displays.first { $0.id == config.id }?.observation.mounted == true }
+    private struct FolderCheck: Equatable {
+        let path: String?
+        let revision: Int
+    }
+    @State private var revision = 0
+    @State private var checked: (request: FolderCheck, status: LocalFolder)?
+    @State private var saving = false
+
     var body: some View {
+        let existing = controller.displays.first { $0.id == config.id }
+        let mounted = existing?.observation.mounted == true
+        let draft = config.preparedForSave(existing: existing?.config)
+        let issue = draft.localFolderProblem(others: controller.displays.map(\.config))
+        let request = FolderCheck(path: mounted || issue != nil ? nil : draft.localPath, revision: revision)
+        let status = checked?.request == request ? checked?.status : nil
+
         VStack(alignment: .leading, spacing: 18) {
-            Text(existing ? "Edit Mount" : "Add Mount").font(.title2.bold())
+            Text(existing == nil ? "Add Mount" : "Edit Mount").font(.title2.bold())
             Form {
                 TextField("Name", text: $config.name)
                 TextField("SSH alias or user@host", text: $config.host).disabled(mounted)
                 TextField("Remote folder", text: $config.remotePath).disabled(mounted)
-                TextField("Local mount folder", text: $config.localPath).disabled(mounted)
+                LabeledContent("Local mount folder") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            TextField("Local mount folder", text: $config.localPath, prompt: Text("~/Mounts/Project"))
+                                .labelsHidden()
+                            Button("Choose…") {
+                                chooseFolder(startingAt: status == .empty || status == .occupied ? draft.localPath : nil)
+                            }
+                                .accessibilityLabel("Choose local mount folder")
+                        }.disabled(mounted)
+                        if !mounted {
+                            folderFeedback(issue: issue, status: status)
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
                 Toggle("Read-only access", isOn: $config.readOnly).disabled(mounted)
+            }.disabled(saving)
+            GroupBox("Folder mapping") {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    mappingRow("From", draft.host.isEmpty || draft.remotePath.isEmpty ? nil : draft.source, prompt: "Enter an SSH host and remote folder")
+                    mappingRow("To this Mac", draft.localPath.isEmpty ? nil : draft.localPath, prompt: "Choose or type a local folder")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
-            Text(mounted ? "Disconnect before changing the host, folders or access mode." : "Uses your existing SSH configuration and keys. The local folder must be empty. New mounts start disconnected.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if mounted {
+                Text("Disconnect before changing the host, folders or access mode.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if existing == nil {
+                Text("This mount stays disconnected until you choose Connect. It will use your existing SSH settings.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    config.name = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    config.host = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
-                    config.localPath = URL(fileURLWithPath: (config.localPath as NSString).expandingTildeInPath).standardizedFileURL.path
-                    if controller.save(config) { dismiss() } else { problem = controller.error; controller.error = nil }
+                    if mounted { save(draft) }
+                    else { saving = true; revision += 1 }
                 }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .disabled(saving || (!mounted && status?.canSave != true))
             }
         }.padding(24).frame(width: 580)
+        .onChange(of: config) { _ in problem = nil }
+        .task(id: request) {
+            guard let path = request.path else { saving = false; return }
+            // Debounce typing. Save starts a fresh check even when the path
+            // hasn't changed. Never apply a previous folder's result.
+            if !saving {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            }
+            let result = await Task.detached(priority: .utility) { LocalFolder.inspect(path) }.value
+            guard !Task.isCancelled else { return }
+            checked = (request, result)
+            if saving {
+                saving = false
+                if result.canSave { save(draft) }
+            }
+        }
+    }
+
+    private func save(_ draft: MountConfig) {
+        if controller.save(draft) { dismiss() }
+        else { problem = controller.error; controller.error = nil }
+    }
+
+    private func chooseFolder(startingAt path: String?) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose an empty local folder for this mount."
+        if let path { panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true) }
+        if panel.runModal() == .OK, let folder = panel.url {
+            config.localPath = folder.path
+            revision += 1
+        }
+    }
+
+    @ViewBuilder
+    private func folderFeedback(issue: String?, status: LocalFolder?) -> some View {
+        if config.localPath.isEmpty {
+            Text("Choose an empty folder or type a new path.").foregroundStyle(.secondary)
+        } else if let issue {
+            Text(issue).foregroundStyle(.red)
+        } else if let status {
+            HStack {
+                switch status {
+                case .empty:
+                    Label("This folder is empty.", systemImage: "checkmark.circle")
+                case .missing:
+                    Text("Connect will try to create this folder.").foregroundStyle(.secondary)
+                case .occupied:
+                    Text("This folder isn’t empty. Choose another folder.").foregroundStyle(.red)
+                case .notDirectory:
+                    Text("This path points to a file. Choose a folder.").foregroundStyle(.red)
+                case .unavailable:
+                    Text("Can’t read this folder. Check access or choose another.").foregroundStyle(.red)
+                }
+                if !status.canSave { Button("Check Again") { revision += 1 }.buttonStyle(.link) }
+            }
+        } else {
+            Text("Checking folder…").foregroundStyle(.secondary)
+        }
+    }
+
+    private func mappingRow(_ label: String, _ path: String?, prompt: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            if let path {
+                Text(path).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .lineLimit(2).truncationMode(.middle).help(path)
+            } else {
+                Text(prompt).foregroundStyle(.secondary)
+            }
+        }.accessibilityElement(children: .combine)
     }
 }

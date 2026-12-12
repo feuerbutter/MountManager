@@ -61,4 +61,37 @@ check(initial.isEmpty, "first launch has no personal mounts")
 try store.save([paused])
 let saved = try store.load()
 check(saved == [paused], "mount settings persist locally")
+
+let sandbox = configURL.deletingLastPathComponent()
+let folder = sandbox.appendingPathComponent("Team files", isDirectory: true)
+let draft = MountConfig(name: " Project ", host: " lab ", remotePath: "/srv/Team files",
+                        localPath: folder.path + "/./", keepalive: 25, readOnly: true)
+let preview = draft.preparedForSave()
+check(preview.source == "lab:/srv/Team files" && preview.localPath == folder.path, "preview preserves spaces in both paths")
+check(preview.name == "Project" && preview.readOnly && !preview.desiredConnected, "new mapping preserves options and starts paused")
+check(LocalFolder.inspect(preview.localPath) == .missing && LocalFolder.missing.canSave, "a new folder can be created on Connect")
+try preview.validate(others: saved)
+try store.save(saved + [preview])
+let reopened = try store.load()
+check(reopened == [paused, preview] && !FileManager.default.fileExists(atPath: folder.path), "saving preserves existing settings without creating a mount folder")
+check(RecoveryPolicy.action(desired: reopened[1].desiredConnected, observation: offline, retryReady: true, disconnectedFor: 999) == .none, "saving a new mapping cannot start recovery")
+
+try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+check(draft.preparedForSave() == preview, "the mapping stays the same when the local folder appears")
+check(LocalFolder.inspect(folder.path) == .empty && LocalFolder.empty.canSave, "empty local folder is ready")
+let hidden = folder.appendingPathComponent(".hidden")
+try Data("sample".utf8).write(to: hidden)
+check(LocalFolder.inspect(folder.path) == .occupied && !LocalFolder.occupied.canSave, "rechecking an occupied folder includes hidden files")
+check(LocalFolder.inspect(hidden.path) == .notDirectory && !LocalFolder.notDirectory.canSave, "a file cannot be a mount folder")
+
+var revised = preview
+revised.desiredConnected = true
+revised.name = "Renamed"
+check(revised.preparedForSave(existing: preview) == revised && revised.localFolderProblem(others: reopened) == nil, "editing a mount preserves its own folder and recovery choice")
+for invalidPath in ["", "relative", "/", "/example/..", paused.localPath, paused.localPath + "/nested", "/tmp"] {
+    revised.localPath = invalidPath
+    check(revised.preparedForSave().localFolderProblem(others: saved) != nil, "invalid or overlapping folder rejected: \(invalidPath)")
+}
+revised.localPath = "~/Mounts/Team files"
+check(revised.preparedForSave().localPath == FileManager.default.homeDirectoryForCurrentUser.path + "/Mounts/Team files", "typed home path expands for the preview")
 print("CHECKS \(count) FAILURES 0")

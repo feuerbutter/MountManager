@@ -15,18 +15,50 @@ public struct MountConfig: Codable, Identifiable, Equatable {
         self.desiredConnected = desiredConnected; self.readOnly = readOnly
     }
     public var source: String { "\(host):\(remotePath)" }
+
+    // Preview and save use the same spelling. Don't turn an empty or relative
+    // entry into a path under the process's current directory.
+    public func preparedForSave(existing: MountConfig? = nil) -> MountConfig {
+        var value = self
+        value.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if localPath != existing?.localPath {
+            let path = (localPath as NSString).expandingTildeInPath
+            // Lexical normalization keeps the chosen spelling even if a
+            // directory appears between preview and Save (e.g. /private/tmp).
+            if path.hasPrefix("/") {
+                value.localPath = URL(fileURLWithPath: path, isDirectory: true).standardized.path
+            }
+        }
+        return value
+    }
+
+    private static func standardPath(_ path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+    }
+
+    public func localFolderProblem(others: [MountConfig]) -> String? {
+        guard localPath.hasPrefix("/"), !localPath.contains(where: \.isNewline) else {
+            return "Choose a folder or start the path with / or ~/."
+        }
+        let normalized = Self.standardPath(localPath)
+        if normalized == "/" { return "Choose a folder below the filesystem root." }
+        for other in others where other.id != id {
+            let existing = Self.standardPath(other.localPath)
+            if normalized == existing || normalized.hasPrefix(existing + "/") || existing.hasPrefix(normalized + "/") {
+                return "Mount folders must be separate, not equal or nested."
+            }
+        }
+        return nil
+    }
+
     public func validate(others: [MountConfig]) throws {
         func invalid(_ text: String) throws { throw MountError.message(text) }
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { try invalid("Enter a mount name.") }
         if host.isEmpty || host.hasPrefix("-") || host.contains(where: { $0.isWhitespace }) { try invalid("Enter an SSH alias or user@host, without spaces.") }
         if !remotePath.hasPrefix("/") || remotePath.contains("\n") { try invalid("Remote folder must be an absolute path.") }
-        if !localPath.hasPrefix("/") || localPath == "/" || localPath.contains("\n") { try invalid("Choose an absolute local mount folder.") }
-        let normalized = URL(fileURLWithPath: localPath).standardizedFileURL.path
+        if let problem = localFolderProblem(others: others) { try invalid(problem) }
         for other in others where other.id != id {
-            let existing = URL(fileURLWithPath: other.localPath).standardizedFileURL.path
-            if normalized == existing || normalized.hasPrefix(existing + "/") || existing.hasPrefix(normalized + "/") {
-                try invalid("Mount folders must be separate, not equal or nested.")
-            }
             if keepalive == other.keepalive { try invalid("Mount transport identifiers must be unique.") }
         }
     }

@@ -31,7 +31,15 @@ python3 scripts/install.py
 
 The installer builds and checks the app, installs it under `~/Applications/MountManager.app`, and registers a per-user login LaunchAgent. Quit an existing MountManager before upgrading. Earlier installations are archived locally. Settings survive upgrades.
 
-On first launch, click **Add Mount**. For example, use your own SSH alias, a remote folder such as `/srv/shared`, and an empty local folder under `~/Mounts/`. Save, then click **Connect**. Every mount needs a separate, non-nested local folder. The app never imports existing mounts or configuration automatically. Avoid configuring a folder already controlled by another mount manager or reconnect script; choose one recovery owner.
+## Set up your first mount
+
+1. Click **Add Mount**, enter a name and your SSH alias or `user@host`, then enter an absolute remote path such as `/srv/Team files`.
+2. Click **Choose…** to select an empty local folder, or type a path such as `~/Mounts/Team files`. Enter spaces as they appear in Finder, without quotes or backslashes. For a typed path that doesn't exist yet, **Connect** will try to create the folder.
+3. Review **Folder mapping** to see the remote source and expanded local path. **Save** leaves a new mount disconnected. Click **Connect** when you're ready.
+
+Every mount needs its own folder, separate from and outside the others. Hidden files count as contents. If the editor reports an occupied folder, choose another one or click **Check Again** after the folder is empty. The editor checks again on Save and MountManager checks before mounting. For an already mounted entry, disconnect before changing the host, folders or access mode.
+
+The app never imports existing mounts or configuration automatically. Avoid configuring a folder already controlled by another mount manager or reconnect script. Choose one recovery owner.
 
 For a build-only preview, open `.build/MountManager.app`. No login agent is installed by the build script. Close that preview before installation.
 
